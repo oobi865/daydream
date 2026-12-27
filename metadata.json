@@ -1,0 +1,8 @@
+{
+  "name": "Daydream by Dreams",
+  "description": "Designer-crafted blue AI game studio and mashup storefront by Dreams. Create playable games from a single prompt, remix community mashups, and collect Cash coins and banknotes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
