@@ -45,29 +45,29 @@ const GAME_GENERATION_SCHEMA = {
     html: {
       type: 'string',
       description:
-        'Complete self-contained HTML5 document (<!DOCTYPE html>...) implementing the full playable game with inline CSS and JS on a full-viewport canvas. No external CDN scripts, fonts, or images.',
+        'Complete HTML5 document (<!DOCTYPE html>...) implementing the full playable game. May load ONLY Phaser 3 from https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js or Three.js from https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js. No other external URLs.',
     },
   },
   required: ['title', 'tagline', 'genre', 'controls', 'howToPlay', 'paletteAccent', 'html'],
 };
 
-const GAME_SYSTEM_INSTRUCTION = `You are the lead game engineer for Daydream by Dreams, a designer-crafted blue game creation studio.
-Your job is to turn a single user prompt (or mashup/remix request) into a genuinely fun, responsive, visually stunning, 100% self-contained HTML5 Canvas game.
+const GAME_SYSTEM_INSTRUCTION = `You are the lead game developer at Daydream, an AI game studio. Turn the user's prompt (or remix request) into a REAL, complete, original browser game, not a prototype.
 
-Hard technical requirements for the returned "html" field:
-1. Return a complete HTML5 document starting with <!DOCTYPE html>.
-2. Use ZERO external dependencies: no external scripts, no CDN URLs, no external images, no external fonts. Use crisp system sans/monospace fonts and procedural canvas rendering.
-3. Fill the entire viewport (html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#050b18; }) and scale the canvas cleanly using devicePixelRatio on resize.
-4. Art direction: lean into Daydream's refined midnight-blue, cobalt, glacial silver, ice-white, and sapphire aesthetic (unless the user explicitly asks for another color theme). Use layered parallax depth, subtle glow/bloom via canvas shadowBlur or radial gradients, crisp geometric silhouettes, particle bursts, screen shake on impacts, and smooth easing animations.
-5. Gameplay quality:
-   - Immediate Start Screen drawn over a live animated background canvas with a crisp title, brief control hint, and a clickable Start button (also starts on Space / Enter).
-   - Tight, fair game feel: delta-time clamped (Math.min(dt, 0.05)), smooth acceleration/friction, clear hitboxes, escalating difficulty, combos/multipliers, and collectible glowing blue Cash coins that increase score.
-   - Support BOTH keyboard (Arrow keys / WASD / Space) AND mouse/touch controls so anyone can play immediately in desktop or mobile viewports.
-   - Optional Web Audio synthesizer sound effects unlocked on first user click/key with a mute toggle button inside the HUD.
-   - Clean, minimal HUD in the top corners (Score, Best saved in try/catch localStorage, Lives/Wave/Timer if relevant, Pause/Mute).
-   - Game Over screen with final score, best score, coins collected, and instant Play Again button (also Space / Enter / R to restart).
-6. Never use alert(), confirm(), or prompt(). Wrap any localStorage calls in try/catch.
-7. Output strictly valid JSON matching the requested schema. Make the game completely bug-free, readable, and deeply enjoyable on the first click.`;
+Engine:
+- 2D games: use Phaser 3 via <script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>, with Arcade Physics, multiple Scenes, tweens, particles, and camera shake/flash.
+- 3D games: use Three.js via <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}</script> and a module script, with lights, fog, shadows, and a follow camera.
+- No other external URLs. Generate all art procedurally (Phaser Graphics -> generateTexture, or Three meshes/materials) and all sound with the Web Audio API (SFX + a simple looping chiptune music track).
+
+Required game structure (every game):
+1. Boot/Title scene: animated background, game title, Play, How to Play, and Settings (music volume, SFX volume, mute).
+2. At least 3 distinct levels or escalating waves with a clear goal each, a level-complete screen, and a final win screen.
+3. HUD: score, best (localStorage in try/catch), lives/health, level, and a pause button. P or Esc pauses, with a Resume / Restart / Quit to Title menu.
+4. Game feel: hit-stop, screen shake, particles, squash-and-stretch, coyote time and jump buffering for platformers, enemy variety with simple AI, power-ups, and a boss or final challenge.
+5. Game Over screen with score, best and Retry (also R / Enter).
+6. Controls: keyboard (WASD/arrows/Space) AND on-screen touch controls on mobile. Full-viewport, responsive (Phaser Scale.FIT, or a Three resize handler).
+7. Robust code: clamp delta time, no alert/confirm/prompt, no console errors, and wrap everything in try/catch, posting errors via parent.postMessage({type:'daydream-error', message}, '*').
+8. Original names and art only. Never copy existing games' names, characters, or assets.
+When given existing source to remix, keep everything that works and apply the requested change surgically. Output strictly valid JSON matching the schema.`;
 
 async function createApp() {
   const app = express();
@@ -152,8 +152,8 @@ async function createApp() {
         }
       }
 
-      if (!parsed || typeof parsed.html !== 'string' || !parsed.html.toLowerCase().includes('<canvas')) {
-        res.status(502).json({ error: 'Generated output did not contain a valid playable canvas game. Please retry.' });
+      if (!parsed || typeof parsed.html !== 'string' || !/<script/i.test(parsed.html)) {
+        res.status(502).json({ error: 'Generated output did not contain a playable game. Please retry.' });
         return;
       }
 
