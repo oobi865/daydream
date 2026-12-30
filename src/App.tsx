@@ -1,1116 +1,396 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowRight,
-  Bookmark,
-  Loader2,
-  Menu,
-  Search,
-  Wand2,
-  X,
+  Compass, Hammer, Search, Shuffle, Sparkles, Play, GitFork, Heart, Share2, X,
+  Plus, Send, Lock, Globe, Coins, Loader2, Gamepad2, Flame, Clock, Trophy, Users, History, Home,
 } from 'lucide-react';
-import { MEDIA } from './assets/media';
-import { BUILTIN_GAMES } from './data/builtinGames';
-import {
-  CREATE_GAME_COST,
-  DAILY_MINT_REWARD,
-  INITIAL_CASH_BALANCE,
-  PUBLISH_BONUS,
-  REMIX_GAME_COST,
-  formatCash,
-} from './lib/cash';
-import type {
-  CashTxKind,
-  GameGenre,
-  GameItem,
-  NavSection,
-  WalletState,
-} from './types';
-import { CashBanknoteToken, CashCoinToken } from './components/CashTokens';
-import { GameCard } from './components/GameCard';
-import { GamePlayerModal } from './components/GamePlayerModal';
-import { WalletView } from './components/WalletView';
-import { MashupLab } from './components/MashupLab';
-import { WebGameSearch } from './components/WebGameSearch';
 
-const STORAGE_WALLET = 'daydream_wallet_v1';
-const STORAGE_CUSTOM_GAMES = 'daydream_custom_games_v1';
-const STORAGE_LIKES = 'daydream_likes_v1';
+type Game = {
+  id: string; title: string; tagline: string; genre: string; creator: string;
+  likes: number; plays: number; createdAt: number; isPublic: boolean;
+  accent: string; controls?: string; howToPlay?: string; html?: string; seedPrompt: string;
+};
+type Msg = { role: 'user' | 'ai'; text: string };
 
-const GENRE_FILTERS: Array<'All' | GameGenre> = [
-  'All',
-  'Mashups',
-  'Arcade',
-  'Action',
-  'Puzzle',
-  'Strategy',
+const GENRES = ['All', 'Arcade', 'Action', 'Puzzle', 'Strategy', 'Mashups'];
+const TABS = [
+  { id: 'foryou', label: 'For You', icon: Sparkles },
+  { id: 'new', label: 'New', icon: Clock },
+  { id: 'hot', label: 'Hot', icon: Flame },
+  { id: 'top', label: 'Top', icon: Trophy },
+  { id: 'multi', label: 'Multiplayer', icon: Users },
+  { id: 'played', label: 'Played', icon: History },
+] as const;
+
+const REFERENCES = [
+  { name: 'Platformer', prompt: 'A tight side-scrolling platformer with double jump and moving platforms', hue: 220 },
+  { name: 'Space Shooter', prompt: 'A vertical space shooter with waves of enemies and power-ups', hue: 260 },
+  { name: 'Block Puzzle', prompt: 'A falling-block puzzle game with line clears and combos', hue: 190 },
+  { name: 'Endless Runner', prompt: 'An endless runner dodging obstacles at increasing speed', hue: 30 },
+  { name: 'Tower Defense', prompt: 'A small tower defense game with three tower types', hue: 140 },
+  { name: 'Snake Mashup', prompt: 'A snake game mashed up with a bullet-hell shooter', hue: 330 },
+  { name: 'Racing', prompt: 'A top-down drift racing game with laps and a timer', hue: 0 },
+  { name: 'Brick Breaker', prompt: 'A neon brick breaker with multiball and lasers', hue: 280 },
 ];
 
-const STARTER_PROMPTS = [
-  'Gravity-flipping cobalt marble runner across floating glass sky towers with Cash coin rings',
-  'Tactical ice-chess arena where captured pieces explode into shockwaves and bonus tiles',
-  'Fast top-down submarine treasure dash collecting glowing blue banknotes while dodging sonar mines',
-  'Minimalist rhythm brick-breaker where every blue bounce plays a rising synth chord',
-];
+const SEED: Game[] = REFERENCES.map((r, i) => ({
+  id: `seed-${i}`, title: ['Sky Hopper', 'Nova Swarm', 'Stackfall', 'Dash Rush', 'Gridguard', 'Viper Storm', 'Drift Kings', 'Neon Smash'][i],
+  tagline: r.prompt, genre: ['Arcade', 'Action', 'Puzzle', 'Arcade', 'Strategy', 'Mashups', 'Action', 'Arcade'][i],
+  creator: ['pixelpip', 'orbit', 'tetra', 'zoom', 'castle', 'mixmaster', 'tirez', 'glow'][i],
+  likes: 40 + i * 37, plays: 300 + i * 211, createdAt: Date.now() - i * 3.6e6, isPublic: true,
+  accent: `hsl(${r.hue} 85% 60%)`, seedPrompt: r.prompt,
+}));
 
-const STYLE_OPTIONS = [
-  'Sapphire Arcade',
-  'Voxel Sky',
-  'Glass Minimal',
-  'Midnight Action',
-];
+const load = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
+const save = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } };
 
-const MODE_OPTIONS = ['Solo Endless', 'Score Attack', 'Zen Sandbox'];
-
-function createDefaultWallet(): WalletState {
-  return {
-    balance: INITIAL_CASH_BALANCE,
-    lastDailyClaim: null,
-    claimedPlayRewards: [],
-    transactions: [
-      {
-        id: 'welcome-grant',
-        kind: 'minted',
-        label: 'Welcome grant from Dreams Reserve',
-        amount: INITIAL_CASH_BALANCE,
-        timestamp: new Date().toISOString(),
-      },
-    ],
-  };
-}
-
-function loadJson<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-export function App() {
-  const [section, setSection] = useState<NavSection>('studio');
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-
-  const [wallet, setWallet] = useState<WalletState>(() =>
-    loadJson<WalletState>(STORAGE_WALLET, createDefaultWallet())
-  );
-  const [customGames, setCustomGames] = useState<GameItem[]>(() =>
-    loadJson<GameItem[]>(STORAGE_CUSTOM_GAMES, [])
-  );
-  const [likedIds, setLikedIds] = useState<string[]>(() =>
-    loadJson<string[]>(STORAGE_LIKES, [])
-  );
-
-  // Prompt Studio state
-  const [prompt, setPrompt] = useState('');
-  const [style, setStyle] = useState(STYLE_OPTIONS[0]);
-  const [mode, setMode] = useState(MODE_OPTIONS[0]);
-  const [genreHint, setGenreHint] = useState<'Auto' | GameGenre>('Auto');
-  const [remixSource, setRemixSource] = useState<GameItem | null>(null);
-  const [generating, setGenerating] = useState(false);
-  const [genError, setGenError] = useState<string | null>(null);
-
-  // Storefront search & filters
-  const [exploreTab, setExploreTab] = useState<'catalog' | 'google'>('catalog');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [genreFilter, setGenreFilter] = useState<'All' | GameGenre>('All');
-
-  // Active game modal
-  const [playingGame, setPlayingGame] = useState<GameItem | null>(null);
-
-  // Toast notification
-  const [toast, setToast] = useState<{ message: string; accent?: 'blue' | 'error' } | null>(null);
-  const toastTimer = useRef<number | null>(null);
-  const promptInputRef = useRef<HTMLTextAreaElement>(null);
-
-  const showToast = useCallback((message: string, accent: 'blue' | 'error' = 'blue') => {
-    setToast({ message, accent });
-    if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 3600);
-  }, []);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_WALLET, JSON.stringify(wallet));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [wallet]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_CUSTOM_GAMES, JSON.stringify(customGames));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [customGames]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_LIKES, JSON.stringify(likedIds));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [likedIds]);
-
-  const recordCashTx = useCallback(
-    (delta: number, label: string, kind: CashTxKind, extra?: Partial<WalletState>) => {
-      setWallet((prev) => ({
-        ...prev,
-        ...extra,
-        balance: Math.max(0, prev.balance + delta),
-        transactions: [
-          {
-            id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            kind,
-            label,
-            amount: delta,
-            timestamp: new Date().toISOString(),
-          },
-          ...prev.transactions,
-        ].slice(0, 60),
-      }));
-    },
-    []
-  );
-
-  const canClaimDaily = useMemo(() => {
-    if (!wallet.lastDailyClaim) return true;
-    const today = new Date().toISOString().slice(0, 10);
-    return wallet.lastDailyClaim !== today;
-  }, [wallet.lastDailyClaim]);
-
-  const handleClaimDaily = useCallback(() => {
-    if (!canClaimDaily) return;
-    const today = new Date().toISOString().slice(0, 10);
-    recordCashTx(DAILY_MINT_REWARD, 'Daily Dreams Mint claim', 'daily', {
-      lastDailyClaim: today,
-    });
-    showToast(`Claimed +${DAILY_MINT_REWARD} Cash into your vault`);
-  }, [canClaimDaily, recordCashTx, showToast]);
-
-  const handleMintPack = useCallback(
-    (amount: number, label: string) => {
-      recordCashTx(amount, `Minted ${label}`, 'minted');
-      showToast(`Minted +${amount.toLocaleString()} Cash to your wallet`);
-    },
-    [recordCashTx, showToast]
-  );
-
-  const handleToggleLike = useCallback((id: string) => {
-    setLikedIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-    );
-  }, []);
-
-  const handleClaimPlayReward = useCallback(
-    (game: GameItem) => {
-      setWallet((prev) => {
-        if (prev.claimedPlayRewards.includes(game.id)) return prev;
-        return {
-          ...prev,
-          balance: prev.balance + game.playReward,
-          claimedPlayRewards: [...prev.claimedPlayRewards, game.id],
-          transactions: [
-            {
-              id: `play-${Date.now()}`,
-              kind: 'earned' as const,
-              label: `Played ${game.title}`,
-              amount: game.playReward,
-              timestamp: new Date().toISOString(),
-            },
-            ...prev.transactions,
-          ].slice(0, 60),
-        };
-      });
-      showToast(`Earned +${game.playReward} Cash for playing ${game.title}`);
-    },
-    [showToast]
-  );
-
-  const handlePublishGame = useCallback(
-    (game: GameItem) => {
-      setCustomGames((prev) =>
-        prev.map((g) => (g.id === game.id ? { ...g, isPublished: true } : g))
-      );
-      setPlayingGame((prev) => (prev && prev.id === game.id ? { ...prev, isPublished: true } : prev));
-      recordCashTx(PUBLISH_BONUS, `Published ${game.title} to Explore`, 'earned');
-      showToast(`Published to Explore · +${PUBLISH_BONUS} Cash bonus`);
-    },
-    [recordCashTx, showToast]
-  );
-
-  const handleDeleteCustomGame = useCallback(
-    (id: string) => {
-      setCustomGames((prev) => prev.filter((g) => g.id !== id));
-      showToast('Removed game from your library');
-    },
-    [showToast]
-  );
-
-  const handleStartRemix = useCallback((game: GameItem) => {
-    setRemixSource(game);
-    setPrompt(`Remix "${game.title}": `);
-    setGenreHint(game.genre);
-    setSection('studio');
-    setGenError(null);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    window.setTimeout(() => promptInputRef.current?.focus(), 220);
-  }, []);
-
-  const handleBuildMashup = useCallback((mashupPrompt: string) => {
-    setRemixSource(null);
-    setPrompt(mashupPrompt);
-    setGenreHint('Mashups');
-    setSection('studio');
-    setGenError(null);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    window.setTimeout(() => promptInputRef.current?.focus(), 220);
-  }, []);
-
-  const handleBuildInspired = useCallback(
-    (inspiredPrompt: string, titleHint: string) => {
-      setRemixSource(null);
-      setPrompt(inspiredPrompt);
-      setGenreHint('Auto');
-      setSection('studio');
-      setGenError(null);
-      showToast(`Loaded prompt inspired by ${titleHint}`);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      window.setTimeout(() => promptInputRef.current?.focus(), 220);
-    },
-    [showToast]
-  );
-
-  const activeCost = remixSource ? REMIX_GAME_COST : CREATE_GAME_COST;
-
-  const handleGenerate = async () => {
-    const cleanPrompt = prompt.trim();
-    if (cleanPrompt.length < 4) {
-      setGenError('Describe the game you want to create in a sentence or two.');
-      return;
-    }
-
-    if (wallet.balance < activeCost) {
-      setGenError(
-        `You need ${activeCost} Cash to build this game. Visit your Wallet to claim daily Cash or mint a free pack.`
-      );
-      return;
-    }
-
-    setGenError(null);
-    setGenerating(true);
-
-    // Deduct Cash upfront; refund automatically if server fails
-    recordCashTx(
-      -activeCost,
-      remixSource ? `Remixed ${remixSource.title}` : 'Single-prompt game build',
-      'spent'
-    );
-
-    try {
-      const response = await fetch('/api/games/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: cleanPrompt,
-          style,
-          mode,
-          genreHint,
-          remixOf: remixSource?.title,
-          remixHtml: remixSource?.html,
-        }),
-      });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error || 'Could not generate your game. Please try again.');
-      }
-
-      const newGame: GameItem = {
-        id: `dream-${Date.now()}`,
-        title: data.title,
-        tagline: data.tagline,
-        genre: data.genre,
-        author: 'You',
-        plays: 1,
-        likes: 0,
-        controls: data.controls,
-        howToPlay: data.howToPlay,
-        paletteAccent: data.paletteAccent || '#3B82F6',
-        proceduralCover: 'generated',
-        versionLabel: remixSource ? 'remix' : 'v1',
-        createdAt: new Date().toISOString().slice(0, 10),
-        promptUsed: cleanPrompt,
-        isUserCreated: true,
-        isPublished: false,
-        playReward: 10,
-        html: data.html,
-      };
-
-      setCustomGames((prev) => [newGame, ...prev]);
-      setPlayingGame(newGame);
-      setPrompt('');
-      setRemixSource(null);
-      showToast(`Created "${newGame.title}" — ready to play`);
-    } catch (err: any) {
-      const msg = err?.message || 'Generation failed. Your Cash has been refunded.';
-      setGenError(msg);
-      recordCashTx(activeCost, 'Refund for interrupted build', 'refund');
-      showToast(`Refunded +${activeCost} Cash`, 'error');
-    } finally {
-      setGenerating(false);
-    }
-  };
-
-  // All catalog games (builtin + published user games)
-  const exploreGames = useMemo(() => {
-    const publishedCustom = customGames.filter((g) => g.isPublished);
-    return [...publishedCustom, ...BUILTIN_GAMES];
-  }, [customGames]);
-
-  const filteredExploreGames = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return exploreGames.filter((game) => {
-      if (genreFilter !== 'All' && game.genre !== genreFilter) return false;
-      if (!q) return true;
-      return (
-        game.title.toLowerCase().includes(q) ||
-        game.tagline.toLowerCase().includes(q) ||
-        game.genre.toLowerCase().includes(q) ||
-        game.author.toLowerCase().includes(q)
-      );
-    });
-  }, [exploreGames, genreFilter, searchQuery]);
-
-  const savedFavorites = useMemo(() => {
-    const allMap = new Map<string, GameItem>();
-    [...customGames, ...BUILTIN_GAMES].forEach((g) => allMap.set(g.id, g));
-    return likedIds.map((id) => allMap.get(id)).filter(Boolean) as GameItem[];
-  }, [customGames, likedIds]);
-
-  const navItems: Array<{ id: NavSection; label: string }> = [
-    { id: 'studio', label: 'Studio' },
-    { id: 'explore', label: 'Explore' },
-    { id: 'mashups', label: 'Mashups' },
-    { id: 'wallet', label: 'Wallet' },
-    { id: 'library', label: 'Library' },
-  ];
-
-  const jumpToStudio = () => {
-    setSection('studio');
-    setMobileMenuOpen(false);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    window.setTimeout(() => promptInputRef.current?.focus(), 200);
-  };
-
+function Thumb({ g, className = '' }: { g: Pick<Game, 'title' | 'accent'>; className?: string }) {
   return (
-    <div className="min-h-screen flex flex-col bg-[#050B18] text-slate-50">
-      {/* Top Bar Contract: [Wordmark] — [5 Nav Links] — [1 Primary Action] */}
-      <header className="sticky top-0 z-40 h-16 border-b border-sky-200/12 bg-[#050B18]/88 backdrop-blur-md">
-        <div className="max-w-[1320px] mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
-          <button
-            type="button"
-            onClick={() => {
-              setSection('studio');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            className="font-display text-xl font-extrabold tracking-tight text-white hover:text-sky-200 transition-colors whitespace-nowrap shrink-0"
-          >
-            Daydream
-          </button>
-
-          <nav
-            className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-300"
-            aria-label="Primary navigation"
-          >
-            {navItems.map((item) => {
-              const active = section === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setSection(item.id);
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  className={`relative py-1 transition-colors whitespace-nowrap shrink-0 ${
-                    active ? 'text-white' : 'hover:text-white'
-                  }`}
-                >
-                  {item.label}
-                  {active && (
-                    <span className="absolute left-0 right-0 -bottom-[2px] h-[2px] bg-sky-400" />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-
-          <div className="flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={jumpToStudio}
-              className="hidden sm:inline-flex items-center px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 transition-colors whitespace-nowrap shrink-0"
-            >
-              New Game
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen((v) => !v)}
-              className="md:hidden inline-flex items-center justify-center w-10 h-10 text-slate-200 border border-sky-200/18 bg-[#09152B]"
-              aria-label="Toggle navigation menu"
-            >
-              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-            </button>
-          </div>
-        </div>
-
-        {/* Mobile Nav Drawer */}
-        {mobileMenuOpen && (
-          <div className="md:hidden border-b border-sky-200/14 bg-[#071124] px-4 py-4 space-y-2">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setSection(item.id);
-                  setMobileMenuOpen(false);
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
-                className={`block w-full text-left py-2.5 px-3 text-sm font-medium ${
-                  section === item.id
-                    ? 'bg-blue-600/25 text-white border border-sky-300/30'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={jumpToStudio}
-              className="w-full mt-2 py-2.5 px-4 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-500"
-            >
-              New Game
-            </button>
-          </div>
-        )}
-      </header>
-
-      <main className="flex-1">
-        {/* STUDIO (Landing + Prompt Builder + Featured Storefront) */}
-        {section === 'studio' && (
-          <>
-            {/* Cinematic Hero with Single-Prompt Studio */}
-            <section className="relative border-b border-sky-200/12 overflow-hidden">
-              <img
-                src={MEDIA.heroArena}
-                alt="Floating sapphire citadel world crafted for Daydream by Dreams"
-                referrerPolicy="no-referrer"
-                className="absolute inset-0 w-full h-full object-cover object-center opacity-50"
-              />
-              <div className="absolute inset-0 bg-gradient-to-b from-[#050B18]/78 via-[#050B18]/72 to-[#050B18]" />
-              <div className="absolute inset-0 bg-gradient-to-r from-[#050B18]/90 via-[#050B18]/45 to-[#050B18]/80" />
-
-              <div className="relative z-10 max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-8 pt-12 sm:pt-16 pb-14 sm:pb-20">
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-end">
-                  {/* Left: Headline + Prompt Box */}
-                  <div className="lg:col-span-8 space-y-6">
-                    <div className="space-y-3">
-                      <p className="text-xs sm:text-sm font-medium text-sky-300">
-                        Daydream by Dreams · Single-Prompt Game Studio
-                      </p>
-                      <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight text-white leading-[1.05] text-balance max-w-3xl">
-                        Describe a game. Play it in one click.
-                      </h1>
-                      <p className="text-base sm:text-lg text-slate-200/90 max-w-2xl leading-relaxed">
-                        Create custom games from a single prompt, fuse worlds together in the
-                        Mashup Lab, and spend minted Cash coins and banknotes inside your studio.
-                      </p>
-                    </div>
-
-                    {/* Composer */}
-                    <div className="bg-[#081328]/92 backdrop-blur-md border border-sky-300/24 p-4 sm:p-5 shadow-[0_24px_64px_rgba(2,6,23,0.65)] space-y-4">
-                      {remixSource && (
-                        <div className="flex items-center justify-between gap-3 pb-3 border-b border-sky-200/14 text-xs">
-                          <span className="text-sky-200">
-                            Remixing <strong className="text-white">{remixSource.title}</strong> ·{' '}
-                            {REMIX_GAME_COST} Cash
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setRemixSource(null)}
-                            className="text-slate-400 hover:text-white underline underline-offset-2"
-                          >
-                            Cancel remix
-                          </button>
-                        </div>
-                      )}
-
-                      <div>
-                        <label htmlFor="game-prompt" className="sr-only">
-                          Game prompt
-                        </label>
-                        <textarea
-                          ref={promptInputRef}
-                          id="game-prompt"
-                          rows={3}
-                          value={prompt}
-                          onChange={(e) => {
-                            setPrompt(e.target.value);
-                            if (genError) setGenError(null);
-                          }}
-                          placeholder="Describe your game... e.g. A fast sky-glider racer over glowing blue glass canyons where you flip gravity to collect Cash coins"
-                          className="w-full resize-none bg-[#040A17] border border-sky-200/18 px-4 py-3 text-sm sm:text-base text-white placeholder:text-slate-400 focus:border-sky-400 focus:outline-none leading-relaxed"
-                        />
-                      </div>
-
-                      {/* Options & Submit */}
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div className="flex flex-wrap items-center gap-2.5">
-                          <select
-                            aria-label="Visual style"
-                            value={style}
-                            onChange={(e) => setStyle(e.target.value)}
-                            className="px-3 py-2 text-xs font-medium text-slate-100 bg-[#0D1E3D] border border-sky-200/18 focus:border-sky-400 focus:outline-none"
-                          >
-                            {STYLE_OPTIONS.map((opt) => (
-                              <option key={opt} value={opt} className="bg-[#071124]">
-                                {opt}
-                              </option>
-                            ))}
-                          </select>
-
-                          <select
-                            aria-label="Game mode"
-                            value={mode}
-                            onChange={(e) => setMode(e.target.value)}
-                            className="px-3 py-2 text-xs font-medium text-slate-100 bg-[#0D1E3D] border border-sky-200/18 focus:border-sky-400 focus:outline-none"
-                          >
-                            {MODE_OPTIONS.map((opt) => (
-                              <option key={opt} value={opt} className="bg-[#071124]">
-                                {opt}
-                              </option>
-                            ))}
-                          </select>
-
-                          <select
-                            aria-label="Genre"
-                            value={genreHint}
-                            onChange={(e) => setGenreHint(e.target.value as 'Auto' | GameGenre)}
-                            className="px-3 py-2 text-xs font-medium text-slate-100 bg-[#0D1E3D] border border-sky-200/18 focus:border-sky-400 focus:outline-none"
-                          >
-                            <option value="Auto" className="bg-[#071124]">
-                              Auto Genre
-                            </option>
-                            {GENRE_FILTERS.filter((g) => g !== 'All').map((g) => (
-                              <option key={g} value={g} className="bg-[#071124]">
-                                {g}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <button
-                          type="button"
-                          disabled={generating}
-                          onClick={handleGenerate}
-                          className="inline-flex items-center justify-center gap-2.5 px-5 py-2.5 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:bg-blue-900/70 disabled:cursor-wait transition-colors whitespace-nowrap shrink-0 shadow-[0_0_24px_rgba(37,99,235,0.45)]"
-                        >
-                          {generating ? (
-                            <>
-                              <Loader2 className="w-4 h-4 animate-spin" />
-                              Building game...
-                            </>
-                          ) : (
-                            <>
-                              <Wand2 className="w-4 h-4" />
-                              Build Game ({activeCost} Cash)
-                            </>
-                          )}
-                        </button>
-                      </div>
-
-                      {genError && (
-                        <div className="p-3 text-xs text-red-200 bg-red-950/55 border border-red-400/35">
-                          {genError}
-                        </div>
-                      )}
-
-                      {/* Quick starter prompts */}
-                      <div className="pt-2 border-t border-sky-200/10 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
-                        <span className="text-slate-400 shrink-0">Try:</span>
-                        {STARTER_PROMPTS.slice(0, 3).map((starter, idx) => (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => setPrompt(starter)}
-                            className="text-left text-sky-200/90 hover:text-white underline decoration-sky-400/40 underline-offset-4 transition-colors truncate max-w-[260px]"
-                          >
-                            {starter}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Right: Live Cash Balance & Token Preview Card */}
-                  <div className="lg:col-span-4 bg-[#081328]/90 backdrop-blur-md border border-sky-300/22 p-5 sm:p-6 flex flex-col justify-between gap-5">
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <div className="text-xs font-medium text-sky-300">Cash Balance</div>
-                        <div className="mt-1 font-mono-tabular text-3xl font-semibold text-white tracking-tight">
-                          {wallet.balance.toLocaleString()}{' '}
-                          <span className="text-sm font-medium text-sky-200">Cash</span>
-                        </div>
-                      </div>
-                      <CashCoinToken value={25} size="sm" />
-                    </div>
-
-                    <CashBanknoteToken value={100} compact className="w-full" />
-
-                    <div className="flex items-center justify-between gap-3 pt-1">
-                      {canClaimDaily ? (
-                        <button
-                          type="button"
-                          onClick={handleClaimDaily}
-                          className="flex-1 py-2.5 px-3 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 transition-colors whitespace-nowrap"
-                        >
-                          Claim +{DAILY_MINT_REWARD} Daily Cash
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setSection('wallet')}
-                          className="flex-1 py-2.5 px-3 text-xs font-semibold text-sky-100 bg-[#0F234A] hover:bg-blue-600 border border-sky-200/20 transition-colors whitespace-nowrap"
-                        >
-                          View Coins &amp; Notes
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setSection('wallet')}
-                        className="py-2.5 px-3 text-xs font-medium text-sky-200 hover:text-white border border-sky-200/18 transition-colors whitespace-nowrap"
-                      >
-                        Wallet
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            {/* Featured Storefront Catalog (Melty-style instant play grid) */}
-            <section className="max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-16 space-y-8">
-              <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-sky-200/12 pb-5">
-                <div className="space-y-1.5">
-                  <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                    Play &amp; Remix Featured Games
-                  </h2>
-                  <p className="text-sm text-slate-400">
-                    Launch instantly in your browser, earn Cash rewards on your first play, or remix
-                    any title with a new prompt.
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1 bg-[#09152B] border border-sky-200/14 p-1 self-start md:self-auto">
-                  {GENRE_FILTERS.map((genre) => (
-                    <button
-                      key={genre}
-                      type="button"
-                      onClick={() => setGenreFilter(genre)}
-                      className={`px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                        genreFilter === genre
-                          ? 'bg-blue-600 text-white'
-                          : 'text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      {genre}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                {filteredExploreGames.slice(0, 6).map((game) => (
-                  <GameCard
-                    key={game.id}
-                    game={game}
-                    liked={likedIds.includes(game.id)}
-                    onPlay={setPlayingGame}
-                    onRemix={handleStartRemix}
-                    onToggleLike={handleToggleLike}
-                  />
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setExploreTab('catalog');
-                    setSection('explore');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  className="inline-flex items-center gap-2 text-sm font-semibold text-sky-300 hover:text-white transition-colors"
-                >
-                  Browse full catalog
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-                <div className="flex flex-wrap items-center gap-6">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExploreTab('google');
-                      setSection('explore');
-                      window.scrollTo({ top: 0, behavior: 'smooth' });
-                    }}
-                    className="inline-flex items-center gap-2 text-sm font-medium text-sky-200 hover:text-white transition-colors"
-                  >
-                    Search popular games on Google
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSection('mashups');
-                      window.scrollTo({ top: 0, behavior: 'smooth' });
-                    }}
-                    className="inline-flex items-center gap-2 text-sm font-medium text-slate-300 hover:text-white transition-colors"
-                  >
-                    Open Mashup Lab
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            </section>
-
-            {/* Dreams Reserve Cash Token Showcase Strip */}
-            <section className="border-t border-sky-200/12 bg-[#071126]">
-              <div className="max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-16 space-y-8">
-                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-                  <div className="space-y-1.5 max-w-2xl">
-                    <div className="text-xs font-medium text-sky-300">Dreams Currency</div>
-                    <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                      Minted Cash Coins &amp; Banknotes
-                    </h2>
-                    <p className="text-sm text-slate-300 leading-relaxed">
-                      Every credit in Daydream is represented as a physical-inspired sapphire coin
-                      or Dreams Reserve banknote. Earn them by playing and publishing, or mint
-                      extra packs in your wallet.
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSection('wallet');
-                      window.scrollTo({ top: 0, behavior: 'smooth' });
-                    }}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-500 transition-colors self-start sm:self-auto whitespace-nowrap"
-                  >
-                    Open Wallet ({formatCash(wallet.balance)})
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-                  <div className="lg:col-span-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <CashBanknoteToken value={100} compact />
-                    <CashBanknoteToken value={500} compact />
-                  </div>
-                  <div className="lg:col-span-6 flex flex-wrap items-center justify-around gap-5 p-6 bg-[#09152B] border border-sky-200/14">
-                    <CashCoinToken value={1} size="md" showLabel />
-                    <CashCoinToken value={5} size="md" showLabel />
-                    <CashCoinToken value={10} size="md" showLabel />
-                    <CashCoinToken value={25} size="md" showLabel />
-                    <CashCoinToken value={100} size="md" showLabel />
-                  </div>
-                </div>
-              </div>
-            </section>
-          </>
-        )}
-
-        {/* EXPLORE */}
-        {section === 'explore' && (
-          <section className="max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-8">
-            <div className="flex flex-col md:flex-row md:items-end justify-between gap-5 border-b border-sky-200/12 pb-6">
-              <div className="space-y-1.5">
-                <div className="text-xs font-medium text-sky-300">Daydream Discovery</div>
-                <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-white">
-                  Explore Games &amp; Search Google
-                </h1>
-              </div>
-
-              <div className="flex items-center gap-1 bg-[#09152B] border border-sky-200/16 p-1 self-start md:self-auto shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setExploreTab('catalog')}
-                  className={`px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                    exploreTab === 'catalog'
-                      ? 'bg-blue-600 text-white'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  Daydream Games ({exploreGames.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setExploreTab('google')}
-                  className={`px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                    exploreTab === 'google'
-                      ? 'bg-blue-600 text-white'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  Search Google
-                </button>
-              </div>
-            </div>
-
-            {exploreTab === 'google' ? (
-              <WebGameSearch onBuildInspired={handleBuildInspired} />
-            ) : (
-              <>
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                  <div className="flex flex-wrap items-center gap-1 bg-[#09152B] border border-sky-200/14 p-1 w-fit">
-                    {GENRE_FILTERS.map((genre) => (
-                      <button
-                        key={genre}
-                        type="button"
-                        onClick={() => setGenreFilter(genre)}
-                        className={`px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                          genreFilter === genre
-                            ? 'bg-blue-600 text-white'
-                            : 'text-slate-300 hover:text-white'
-                        }`}
-                      >
-                        {genre}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="relative w-full md:w-80">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="search"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search ready-to-play games..."
-                      className="w-full pl-9 pr-4 py-2.5 text-sm text-white placeholder:text-slate-400 bg-[#09152B] border border-sky-200/18 focus:border-sky-400 focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                {filteredExploreGames.length === 0 ? (
-                  <div className="p-12 bg-[#09152B] border border-sky-200/14 text-center space-y-4">
-                    <p className="text-sm text-slate-300">
-                      No built-in games match “{searchQuery}”. You can search Google for it instead.
-                    </p>
-                    <div className="flex flex-wrap items-center justify-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() => setExploreTab('google')}
-                        className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500"
-                      >
-                        Search Google
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSearchQuery('');
-                          setGenreFilter('All');
-                        }}
-                        className="px-4 py-2 text-xs font-medium text-sky-100 border border-sky-200/20 bg-[#0B1730]"
-                      >
-                        Reset Filters
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                    {filteredExploreGames.map((game) => (
-                      <GameCard
-                        key={game.id}
-                        game={game}
-                        liked={likedIds.includes(game.id)}
-                        onPlay={setPlayingGame}
-                        onRemix={handleStartRemix}
-                        onToggleLike={handleToggleLike}
-                      />
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
-          </section>
-        )}
-
-        {/* MASHUPS */}
-        {section === 'mashups' && (
-          <section className="max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-8 py-12">
-            <MashupLab games={exploreGames} onBuildMashup={handleBuildMashup} />
-          </section>
-        )}
-
-        {/* WALLET */}
-        {section === 'wallet' && (
-          <section className="max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-8 py-12">
-            <WalletView
-              wallet={wallet}
-              canClaimDaily={canClaimDaily}
-              onClaimDaily={handleClaimDaily}
-              onMintPack={handleMintPack}
-            />
-          </section>
-        )}
-
-        {/* LIBRARY */}
-        {section === 'library' && (
-          <section className="max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-12">
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-sky-200/12 pb-6">
-              <div className="space-y-1.5">
-                <div className="text-xs font-medium text-sky-300">Saved in Browser</div>
-                <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-white">
-                  Your Game Library
-                </h1>
-              </div>
-              <button
-                type="button"
-                onClick={jumpToStudio}
-                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-500 self-start sm:self-auto whitespace-nowrap"
-              >
-                <Wand2 className="w-4 h-4" />
-                Create New Game
-              </button>
-            </div>
-
-            <div className="space-y-5">
-              <h2 className="font-display text-xl font-bold text-white">
-                Created by You ({customGames.length})
-              </h2>
-              {customGames.length === 0 ? (
-                <div className="p-10 bg-[#09152B] border border-sky-200/14 text-center space-y-3">
-                  <p className="text-sm text-slate-300">
-                    Games you generate from a single prompt will appear here automatically.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={jumpToStudio}
-                    className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500"
-                  >
-                    Build Your First Game
-                  </button>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {customGames.map((game) => (
-                    <GameCard
-                      key={game.id}
-                      game={game}
-                      liked={likedIds.includes(game.id)}
-                      onPlay={setPlayingGame}
-                      onRemix={handleStartRemix}
-                      onToggleLike={handleToggleLike}
-                      showDelete
-                      onDelete={handleDeleteCustomGame}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-5">
-              <h2 className="font-display text-xl font-bold text-white flex items-center gap-2">
-                <Bookmark className="w-4 h-4 text-sky-300" />
-                Liked &amp; Saved ({savedFavorites.length})
-              </h2>
-              {savedFavorites.length === 0 ? (
-                <div className="p-8 bg-[#09152B] border border-sky-200/14 text-center text-sm text-slate-400">
-                  Heart any game in Explore to bookmark it here for one-click access.
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {savedFavorites.map((game) => (
-                    <GameCard
-                      key={game.id}
-                      game={game}
-                      liked
-                      onPlay={setPlayingGame}
-                      onRemix={handleStartRemix}
-                      onToggleLike={handleToggleLike}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          </section>
-        )}
-      </main>
-
-      {/* Quiet Footer */}
-      <footer className="border-t border-sky-200/12 bg-[#040914] mt-auto">
-        <div className="max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-8 py-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
-          <div className="space-y-1">
-            <div className="font-display text-lg font-bold tracking-tight text-white">
-              Daydream <span className="font-normal text-sky-300/90">by Dreams</span>
-            </div>
-            <p className="text-xs text-slate-400">
-              Single-prompt game creation studio and Cash token economy.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-6 text-xs text-slate-400">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setSection(item.id);
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
-                className="hover:text-white transition-colors"
-              >
-                {item.label}
-              </button>
-            ))}
-            <span>© 2026 Dreams</span>
-          </div>
-        </div>
-      </footer>
-
-      {/* Playable Game Modal */}
-      {playingGame && (
-        <GamePlayerModal
-          game={playingGame}
-          liked={likedIds.includes(playingGame.id)}
-          canClaimReward={!wallet.claimedPlayRewards.includes(playingGame.id)}
-          onClose={() => setPlayingGame(null)}
-          onToggleLike={handleToggleLike}
-          onClaimPlayReward={handleClaimPlayReward}
-          onRemix={handleStartRemix}
-          onPublish={playingGame.isUserCreated ? handlePublishGame : undefined}
-        />
-      )}
-
-      {/* Subtle Toast */}
-      {toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`fixed bottom-5 right-5 z-50 px-4 py-3 text-xs font-semibold shadow-2xl border ${
-            toast.accent === 'error'
-              ? 'bg-red-950/95 border-red-400/45 text-red-100'
-              : 'bg-[#0B1E42]/95 border-sky-300/45 text-white'
-          }`}
-        >
-          {toast.message}
-        </div>
-      )}
+    <div className={`relative overflow-hidden ${className}`}
+      style={{ background: `radial-gradient(circle at 30% 20%, ${g.accent}, transparent 60%), linear-gradient(135deg,#1b1b24,#0b0b0f)` }}>
+      <div className="absolute inset-0 opacity-30" style={{ backgroundImage: 'linear-gradient(#ffffff14 1px,transparent 1px),linear-gradient(90deg,#ffffff14 1px,transparent 1px)', backgroundSize: '16px 16px' }} />
+      <Gamepad2 className="absolute bottom-3 right-3 h-6 w-6 text-white/70" />
     </div>
   );
 }
 
-export default App;
+export function App() {
+  const [view, setView] = useState<'discover' | 'build'>('discover');
+  const [games, setGames] = useState<Game[]>(() => load('dd.games', SEED));
+  const [played, setPlayed] = useState<string[]>(() => load('dd.played', []));
+  const [liked, setLiked] = useState<string[]>(() => load('dd.liked', []));
+  const [credits, setCredits] = useState<number>(() => load('dd.credits', 100));
+  const [onboarded, setOnboarded] = useState<boolean>(() => load('dd.onboarded', false));
+  const [tab, setTab] = useState<(typeof TABS)[number]['id']>('foryou');
+  const [genre, setGenre] = useState('All');
+  const [q, setQ] = useState('');
+  const [open, setOpen] = useState<Game | null>(null);
+  const [playing, setPlaying] = useState<Game | null>(null);
+  const [topUp, setTopUp] = useState(false);
+  const [toast, setToast] = useState('');
+
+  // build state
+  const [current, setCurrent] = useState<Game | null>(null);
+  const [msgs, setMsgs] = useState<Msg[]>([]);
+  const [prompt, setPrompt] = useState('');
+  const [isPublic, setIsPublic] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [confirmPublish, setConfirmPublish] = useState(false);
+
+  useEffect(() => save('dd.games', games), [games]);
+  useEffect(() => save('dd.played', played), [played]);
+  useEffect(() => save('dd.liked', liked), [liked]);
+  useEffect(() => save('dd.credits', credits), [credits]);
+  useEffect(() => { if (toast) { const t = setTimeout(() => setToast(''), 2200); return () => clearTimeout(t); } }, [toast]);
+
+  const myProjects = games.filter((g) => g.creator === 'you');
+  const COST = current ? 5 : 10;
+
+  const feed = useMemo(() => {
+    let list = games.filter((g) => g.isPublic || g.creator === 'you');
+    if (genre !== 'All') list = list.filter((g) => g.genre === genre);
+    if (q.trim()) { const s = q.toLowerCase(); list = list.filter((g) => (g.title + g.tagline + g.creator).toLowerCase().includes(s)); }
+    if (tab === 'new') list = [...list].sort((a, b) => b.createdAt - a.createdAt);
+    if (tab === 'hot') list = [...list].sort((a, b) => b.plays - a.plays);
+    if (tab === 'top') list = [...list].sort((a, b) => b.likes - a.likes);
+    if (tab === 'multi') list = list.filter((g) => /multi|versus|co-?op/i.test(g.tagline));
+    if (tab === 'played') list = list.filter((g) => played.includes(g.id));
+    return list;
+  }, [games, genre, q, tab, played]);
+
+  function play(g: Game) {
+    setPlayed((p) => [g.id, ...p.filter((x) => x !== g.id)]);
+    setGames((all) => all.map((x) => (x.id === g.id ? { ...x, plays: x.plays + 1 } : x)));
+    if (g.html) setPlaying(g); else remix(g, true);
+  }
+  function remix(g: Game, buildNow = false) {
+    setOpen(null); setView('build'); setCurrent(null);
+    setMsgs([{ role: 'ai', text: `Remixing “${g.title}”. Describe what to change, or just press Send.` }]);
+    setPrompt(buildNow ? g.seedPrompt : `${g.seedPrompt}, but `);
+  }
+
+  async function send() {
+    const text = prompt.trim();
+    if (text.length < 4 || busy) return;
+    if (credits < COST) { setTopUp(true); return; }
+    setBusy(true); setPrompt('');
+    setMsgs((m) => [...m, { role: 'user', text }]);
+    try {
+      const res = await fetch('/api/games/generate', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: text, remixOf: current?.title, remixHtml: current?.html }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Generation failed');
+      const g: Game = {
+        id: current?.id ?? `g-${Date.now()}`, title: data.title, tagline: data.tagline, genre: data.genre,
+        creator: 'you', likes: current?.likes ?? 0, plays: current?.plays ?? 0, createdAt: Date.now(),
+        isPublic: current?.isPublic ?? false, accent: data.paletteAccent, controls: data.controls,
+        howToPlay: data.howToPlay, html: data.html, seedPrompt: text,
+      };
+      setCurrent(g); setCredits((c) => c - COST);
+      setGames((all) => [g, ...all.filter((x) => x.id !== g.id)]);
+      setMsgs((m) => [...m, { role: 'ai', text: `Built “${g.title}”. ${g.howToPlay ?? ''} Ask for changes anytime.` }]);
+    } catch (e: any) {
+      setMsgs((m) => [...m, { role: 'ai', text: `⚠️ ${e.message}` }]);
+    } finally { setBusy(false); }
+  }
+
+  function publish() {
+    if (!current) return;
+    const g = { ...current, isPublic: true };
+    setCurrent(g); setGames((all) => all.map((x) => (x.id === g.id ? g : x)));
+    setConfirmPublish(false); setToast('Published to Discover');
+  }
+
+  return (
+    <div className="flex h-screen bg-[#0b0b0f] text-white font-sans antialiased">
+      {/* Sidebar */}
+      <aside className="hidden md:flex w-60 flex-col border-r border-white/5 bg-[#0e0e13] p-4 gap-1">
+        <div className="mb-6 flex items-center gap-2 px-2 text-2xl font-black tracking-tight">
+          <span className="grid h-8 w-8 place-items-center rounded-xl bg-[#4f7cff] motion-safe:animate-pulse">☁</span> daydream
+        </div>
+        <NavBtn icon={Compass} active={view === 'discover'} onClick={() => setView('discover')}>Discover</NavBtn>
+        <NavBtn icon={Hammer} active={view === 'build'} onClick={() => { setView('build'); setCurrent(null); setMsgs([]); }}>Build</NavBtn>
+        <div className="mt-6 px-2 text-xs uppercase tracking-wider text-white/40">My Projects</div>
+        <div className="flex-1 overflow-auto">
+          {myProjects.length === 0 && <p className="px-2 py-2 text-sm text-white/40">Nothing yet — build your first game.</p>}
+          {myProjects.map((g) => (
+            <button key={g.id} onClick={() => { setCurrent(g); setView('build'); setMsgs([{ role: 'ai', text: `Editing “${g.title}”.` }]); }}
+              className="flex w-full items-center gap-2 rounded-xl px-2 py-2 text-left text-sm hover:bg-white/5">
+              <span className="h-6 w-6 rounded-lg" style={{ background: g.accent }} /> <span className="truncate">{g.title}</span>
+              {!g.isPublic && <Lock className="ml-auto h-3 w-3 text-white/40" />}
+            </button>
+          ))}
+        </div>
+      </aside>
+
+      <main className="flex flex-1 flex-col overflow-hidden">
+        {/* Header */}
+        <header className="flex items-center gap-3 border-b border-white/5 px-5 py-3">
+          <div className="flex flex-1 items-center gap-2 rounded-full bg-[#17171d] px-4 py-2">
+            <Search className="h-4 w-4 text-white/40" />
+            <input value={q} onChange={(e) => { setQ(e.target.value); setView('discover'); }} placeholder="Search games, creators…"
+              className="w-full bg-transparent text-sm outline-none placeholder:text-white/40" />
+          </div>
+          <button onClick={() => setTopUp(true)} className="flex items-center gap-1.5 rounded-full bg-[#17171d] px-3 py-2 text-sm hover:bg-white/10">
+            <Coins className="h-4 w-4 text-yellow-300" /> {credits}
+          </button>
+          <button onClick={() => setView('build')} className="flex items-center gap-1.5 rounded-full bg-[#4f7cff] px-4 py-2 text-sm font-semibold hover:brightness-110">
+            <Plus className="h-4 w-4" /> Create
+          </button>
+          <div className="grid h-9 w-9 place-items-center rounded-full bg-gradient-to-br from-[#4f7cff] to-fuchsia-500 text-sm font-bold">Y</div>
+        </header>
+
+        {view === 'discover' ? (
+          <div className="flex-1 overflow-auto px-5 py-5">
+            <div className="flex flex-wrap items-center gap-2">
+              {TABS.map((t) => (
+                <button key={t.id} onClick={() => setTab(t.id)}
+                  className={`flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm transition ${tab === t.id ? 'bg-white text-black' : 'bg-[#17171d] text-white/70 hover:text-white'}`}>
+                  <t.icon className="h-4 w-4" /> {t.label}
+                </button>
+              ))}
+              <button onClick={() => feed.length && setOpen(feed[Math.floor(Math.random() * feed.length)])}
+                className="ml-auto flex items-center gap-1.5 rounded-full bg-[#17171d] px-4 py-1.5 text-sm hover:bg-white/10">
+                <Shuffle className="h-4 w-4 motion-safe:group-hover:rotate-180" /> Randomize
+              </button>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {GENRES.map((gn) => (
+                <button key={gn} onClick={() => setGenre(gn)}
+                  className={`rounded-full border px-3 py-1 text-xs ${genre === gn ? 'border-[#4f7cff] text-[#8fa9ff]' : 'border-white/10 text-white/50 hover:text-white'}`}>{gn}</button>
+              ))}
+            </div>
+            {feed.length === 0 ? (
+              <div className="mt-20 text-center text-white/40">No games here yet.</div>
+            ) : (
+              <div className="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                {feed.map((g) => (
+                  <div key={g.id} className="group overflow-hidden rounded-2xl bg-[#17171d] ring-1 ring-white/5 transition motion-safe:hover:-translate-y-1 hover:ring-[#4f7cff]/50">
+                    <button onClick={() => setOpen(g)} className="block w-full"><Thumb g={g} className="aspect-video" /></button>
+                    <div className="flex items-center gap-2 p-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-semibold">{g.title}</div>
+                        <div className="text-xs text-white/50">@{g.creator} · {g.plays} plays · ♥ {g.likes}</div>
+                      </div>
+                      <button onClick={() => remix(g)} className="flex items-center gap-1 rounded-full bg-white/5 px-3 py-1.5 text-xs hover:bg-white/10"><GitFork className="h-3.5 w-3.5" /> Remix</button>
+                      <button onClick={() => play(g)} className="grid h-8 w-8 place-items-center rounded-full bg-[#4f7cff]"><Play className="h-4 w-4 fill-white" /></button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-1 overflow-hidden">
+            {/* Chat column */}
+            <div className="flex w-full flex-col lg:w-[420px] lg:border-r lg:border-white/5">
+              <div className="flex-1 space-y-3 overflow-auto p-4">
+                {msgs.length === 0 && (
+                  <>
+                    <h2 className="text-xl font-bold">Start from a reference</h2>
+                    <div className="grid grid-cols-2 gap-3">
+                      {REFERENCES.map((r) => (
+                        <button key={r.name} onClick={() => setPrompt(r.prompt)}
+                          className="overflow-hidden rounded-2xl bg-[#17171d] text-left ring-1 ring-white/5 hover:ring-[#4f7cff]/60">
+                          <Thumb g={{ title: r.name, accent: `hsl(${r.hue} 85% 60%)` }} className="aspect-[3/4]" />
+                          <div className="flex items-center justify-between p-2 text-sm"><span>{r.name}</span><Plus className="h-4 w-4 text-white/50" /></div>
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+                {msgs.map((m, i) => (
+                  <div key={i} className={`max-w-[85%] rounded-2xl px-4 py-2 text-sm ${m.role === 'user' ? 'ml-auto bg-[#4f7cff]' : 'bg-[#17171d] text-white/90'}`}>{m.text}</div>
+                ))}
+                {busy && <div className="flex items-center gap-2 text-sm text-white/50"><Loader2 className="h-4 w-4 animate-spin" /> Dreaming up your game…</div>}
+              </div>
+              <div className="border-t border-white/5 p-3">
+                <div className="rounded-2xl bg-[#17171d] p-3 ring-1 ring-white/5 focus-within:ring-[#4f7cff]/60">
+                  <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
+                    placeholder={current ? 'Describe a change… (e.g. add a boss fight)' : 'Describe the game you want to build…'}
+                    className="w-full resize-none bg-transparent text-sm outline-none placeholder:text-white/40" />
+                  <div className="flex items-center gap-2">
+                    <button onClick={() => setIsPublic((v) => !v)} className="flex items-center gap-1 rounded-full bg-white/5 px-3 py-1 text-xs">
+                      {isPublic ? <Globe className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />} {isPublic ? 'Public' : 'Private'}
+                    </button>
+                    <span className="ml-auto text-xs text-white/40">{COST} credits</span>
+                    <button onClick={send} disabled={busy || prompt.trim().length < 4}
+                      className="grid h-9 w-9 place-items-center rounded-full bg-[#4f7cff] disabled:opacity-40"><Send className="h-4 w-4" /></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            {/* Preview */}
+            <div className="hidden flex-1 flex-col lg:flex">
+              <div className="flex items-center gap-2 border-b border-white/5 px-4 py-2 text-sm">
+                <span className="font-semibold">{current?.title ?? 'Preview'}</span>
+                {current?.controls && <span className="text-white/40">· {current.controls}</span>}
+                {current && !current.isPublic && (
+                  <button onClick={() => (isPublic ? setConfirmPublish(true) : setToast('Switch to Public to publish'))}
+                    className="ml-auto rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-black">Publish</button>
+                )}
+                {current?.isPublic && <span className="ml-auto flex items-center gap-1 text-xs text-emerald-400"><Globe className="h-3.5 w-3.5" /> Live on Discover</span>}
+              </div>
+              {current?.html ? (
+                <iframe title="preview" sandbox="allow-scripts" srcDoc={current.html} className="flex-1 bg-black" />
+              ) : (
+                <div className="grid flex-1 place-items-center text-white/30"><div className="text-center"><Gamepad2 className="mx-auto mb-2 h-10 w-10" />Your game will appear here</div></div>
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Game detail modal */}
+      {open && (
+        <Modal onClose={() => setOpen(null)}>
+          <Thumb g={open} className="aspect-video rounded-2xl" />
+          <div className="mt-4 flex items-start gap-3">
+            <div className="flex-1">
+              <h3 className="text-2xl font-bold">{open.title}</h3>
+              <p className="text-sm text-white/50">by @{open.creator} · {open.genre}</p>
+            </div>
+            <button onClick={() => setLiked((l) => (l.includes(open.id) ? l.filter((x) => x !== open.id) : [...l, open.id]))}
+              className={`grid h-10 w-10 place-items-center rounded-full bg-white/5 ${liked.includes(open.id) ? 'text-pink-400' : ''}`}>
+              <Heart className={`h-5 w-5 ${liked.includes(open.id) ? 'fill-pink-400' : ''}`} />
+            </button>
+            <button onClick={() => { navigator.clipboard?.writeText(`${location.origin}/game/${open.id}`); setToast('Link copied'); }}
+              className="grid h-10 w-10 place-items-center rounded-full bg-white/5"><Share2 className="h-5 w-5" /></button>
+          </div>
+          <p className="mt-3 text-white/80">{open.tagline}</p>
+          <div className="mt-5 grid grid-cols-2 gap-3">
+            <button onClick={() => { const g = open; setOpen(null); play(g); }} className="flex items-center justify-center gap-2 rounded-full bg-[#4f7cff] py-3 font-semibold"><Play className="h-5 w-5 fill-white" /> Play</button>
+            <button onClick={() => remix(open)} className="flex items-center justify-center gap-2 rounded-full bg-white/10 py-3 font-semibold"><GitFork className="h-5 w-5" /> Remix</button>
+          </div>
+        </Modal>
+      )}
+
+      {/* Fullscreen player */}
+      {playing && (
+        <div className="fixed inset-0 z-50 flex flex-col bg-black">
+          <div className="flex items-center gap-3 px-4 py-2 text-sm">
+            <span className="font-semibold">{playing.title}</span><span className="text-white/40">{playing.controls}</span>
+            <button onClick={() => remix(playing)} className="ml-auto flex items-center gap-1 rounded-full bg-white/10 px-3 py-1"><GitFork className="h-4 w-4" /> Remix</button>
+            <button onClick={() => setPlaying(null)} className="grid h-8 w-8 place-items-center rounded-full bg-white/10"><X className="h-4 w-4" /></button>
+          </div>
+          <iframe title={playing.title} sandbox="allow-scripts" srcDoc={playing.html} className="flex-1" />
+        </div>
+      )}
+
+      {/* Credits top-up (simulated) */}
+      {topUp && (
+        <Modal onClose={() => setTopUp(false)}>
+          <h3 className="text-2xl font-bold">Get credits</h3>
+          <p className="text-sm text-white/50">New game: 10 credits · Edit: 5 credits. Demo only — no real payment.</p>
+          <div className="mt-4 grid grid-cols-3 gap-3">
+            {[50, 150, 500].map((n) => (
+              <button key={n} onClick={() => { setCredits((c) => c + n); setTopUp(false); setToast(`+${n} credits`); }}
+                className="rounded-2xl bg-white/5 p-4 text-center ring-1 ring-white/10 hover:ring-[#4f7cff]">
+                <Coins className="mx-auto h-6 w-6 text-yellow-300" /><div className="mt-1 text-lg font-bold">{n}</div>
+              </button>
+            ))}
+          </div>
+        </Modal>
+      )}
+
+      {/* Publish confirmation */}
+      {confirmPublish && current && (
+        <Modal onClose={() => setConfirmPublish(false)}>
+          <h3 className="text-xl font-bold">Publish “{current.title}”?</h3>
+          <p className="mt-2 text-sm text-white/60">Everyone on Discover will be able to play and remix it.</p>
+          <div className="mt-5 flex justify-end gap-2">
+            <button onClick={() => setConfirmPublish(false)} className="rounded-full bg-white/10 px-4 py-2">Cancel</button>
+            <button onClick={publish} className="rounded-full bg-[#4f7cff] px-4 py-2 font-semibold">Publish</button>
+          </div>
+        </Modal>
+      )}
+
+      {/* Onboarding */}
+      {!onboarded && (
+        <Modal onClose={() => { setOnboarded(true); save('dd.onboarded', true); }}>
+          <h3 className="text-2xl font-black">Welcome to daydream ☁</h3>
+          <ol className="mt-4 space-y-3">
+            {[['Pick a reference', 'Start from a style or remix any game.'], ['Describe it', 'Tell daydream what you imagine.'], ['Play & publish', 'Tweak by chatting, then share it.']].map(([t, d], i) => (
+              <li key={t} className="flex gap-3 rounded-2xl bg-white/5 p-3">
+                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#4f7cff] font-bold">{i + 1}</span>
+                <div><div className="font-semibold">{t}</div><div className="text-sm text-white/50">{d}</div></div>
+              </li>
+            ))}
+          </ol>
+          <button onClick={() => { setOnboarded(true); save('dd.onboarded', true); setView('build'); }}
+            className="mt-5 w-full rounded-full bg-[#4f7cff] py-3 font-semibold">Start building</button>
+        </Modal>
+      )}
+
+      {toast && <div className="fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 rounded-full bg-white px-4 py-2 text-sm font-medium text-black shadow-lg">{toast}</div>}
+
+      {/* Mobile nav */}
+      <nav className="fixed bottom-0 left-0 right-0 flex justify-around border-t border-white/5 bg-[#0e0e13] py-2 md:hidden">
+        <button onClick={() => setView('discover')} className="flex flex-col items-center text-xs"><Home className="h-5 w-5" />Discover</button>
+        <button onClick={() => setView('build')} className="flex flex-col items-center text-xs"><Hammer className="h-5 w-5" />Build</button>
+      </nav>
+    </div>
+  );
+}
+
+function NavBtn({ icon: Icon, active, onClick, children }: { icon: any; active: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button onClick={onClick} className={`flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium ${active ? 'bg-white/10 text-white' : 'text-white/60 hover:bg-white/5 hover:text-white'}`}>
+      <Icon className="h-4 w-4" /> {children}
+    </button>
+  );
+}
+
+function Modal({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
+  useEffect(() => { const h = (e: KeyboardEvent) => e.key === 'Escape' && onClose(); window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h); }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-40 grid place-items-center bg-black/60 p-4 backdrop-blur-md" onClick={onClose}>
+      <div className="relative w-full max-w-lg rounded-3xl bg-[#17171d] p-5 ring-1 ring-white/10" onClick={(e) => e.stopPropagation()}>
+        <button onClick={onClose} className="absolute right-4 top-4 grid h-8 w-8 place-items-center rounded-full bg-white/5"><X className="h-4 w-4" /></button>
+        {children}
+      </div>
+    </div>
+  );
+}
