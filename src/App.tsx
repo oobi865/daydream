@@ -67,6 +67,24 @@ export function App() {
   const [playing, setPlaying] = useState<Game | null>(null);
   const [topUp, setTopUp] = useState(false);
   const [toast, setToast] = useState('');
+  const [packs, setPacks] = useState<{ id: string; name: string; credits: number; price: string; checkoutUrl: string }[]>([]);
+  const [tallyId, setTallyId] = useState<string | null>(null);
+  const [payId, setPayId] = useState('');
+  const [feedback, setFeedback] = useState(false);
+  useEffect(() => {
+    fetch('/api/credits/packs').then((r) => r.json()).then((d) => { setPacks(d.packs || []); setTallyId(d.tallyFormId); }).catch(() => {});
+    const p = new URLSearchParams(location.search).get('payment_id');
+    if (p) { setPayId(p); setTopUp(true); }
+  }, []);
+  async function claim() {
+    try {
+      const r = await fetch('/api/credits/claim', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paymentId: payId }) });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error);
+      setCredits((c) => c + d.credits); setPayId(''); setTopUp(false); setToast(`+${d.credits} credits added`);
+      history.replaceState(null, '', location.pathname);
+    } catch (e: any) { setToast(e.message || 'Could not redeem'); }
+  }
 
   // build state
   const [current, setCurrent] = useState<Game | null>(null);
@@ -178,6 +196,7 @@ export function App() {
           <button onClick={() => setView('build')} className="flex items-center gap-1.5 rounded-full bg-[#4f7cff] px-4 py-2 text-sm font-semibold hover:brightness-110">
             <Plus className="h-4 w-4" /> Create
           </button>
+          {tallyId && <button onClick={() => setFeedback(true)} className="rounded-full bg-[#17171d] px-3 py-2 text-sm hover:bg-white/10">Feedback</button>}
           <div className="grid h-9 w-9 place-items-center rounded-full bg-gradient-to-br from-[#4f7cff] to-fuchsia-500 text-sm font-bold">Y</div>
         </header>
 
@@ -323,15 +342,30 @@ export function App() {
       {topUp && (
         <Modal onClose={() => setTopUp(false)}>
           <h3 className="text-2xl font-bold">Get credits</h3>
-          <p className="text-sm text-white/50">New game: 10 credits · Edit: 5 credits. Demo only — no real payment.</p>
+          <p className="text-sm text-white/50">New game: 10 credits · Edit: 5 credits. One-time payment via Whop, no subscription.</p>
           <div className="mt-4 grid grid-cols-3 gap-3">
-            {[50, 150, 500].map((n) => (
-              <button key={n} onClick={() => { setCredits((c) => c + n); setTopUp(false); setToast(`+${n} credits`); }}
+            {packs.length === 0 && <p className="col-span-3 text-sm text-white/40">Credit packs are not set up yet.</p>}
+            {packs.map((p) => (
+              <a key={p.id} href={p.checkoutUrl} target="_blank" rel="noopener noreferrer"
                 className="rounded-2xl bg-white/5 p-4 text-center ring-1 ring-white/10 hover:ring-[#4f7cff]">
-                <Coins className="mx-auto h-6 w-6 text-yellow-300" /><div className="mt-1 text-lg font-bold">{n}</div>
-              </button>
+                <Coins className="mx-auto h-6 w-6 text-yellow-300" />
+                <div className="mt-1 text-lg font-bold">{p.credits}</div>
+                <div className="text-xs text-white/50">{p.name} · {p.price}</div>
+              </a>
             ))}
           </div>
+          <div className="mt-4 flex gap-2">
+            <input value={payId} onChange={(e) => setPayId(e.target.value)} placeholder="Paid? Paste your Whop payment ID (pay_…)"
+              className="flex-1 rounded-full bg-white/5 px-4 py-2 text-sm outline-none ring-1 ring-white/10 focus:ring-[#4f7cff]" />
+            <button onClick={claim} className="rounded-full bg-[#4f7cff] px-4 py-2 text-sm font-semibold">Redeem</button>
+          </div>
+        </Modal>
+      )}
+
+      {feedback && tallyId && (
+        <Modal onClose={() => setFeedback(false)}>
+          <h3 className="mb-3 text-xl font-bold">Send feedback</h3>
+          <iframe title="Feedback" src={`https://tally.so/embed/${tallyId}?hideTitle=1&transparentBackground=1&dynamicHeight=1`} className="h-[480px] w-full rounded-2xl" />
         </Modal>
       )}
 
