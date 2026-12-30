@@ -42,6 +42,8 @@ const SEED: Game[] = REFERENCES.map((r, i) => ({
 
 const load = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
 const save = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } };
+const ERR_HOOK = `<script>window.addEventListener('error',function(e){parent.postMessage({type:'daydream-error',message:String(e.message)},'*')});window.addEventListener('unhandledrejection',function(e){parent.postMessage({type:'daydream-error',message:String(e.reason)},'*')});</script>`;
+const withHook = (html?: string) => (html ? html.replace(/<head[^>]*>/i, (m) => m + ERR_HOOK) : html);
 
 function Thumb({ g, className = '' }: { g: Pick<Game, 'title' | 'accent'>; className?: string }) {
   return (
@@ -93,6 +95,16 @@ export function App() {
   const [isPublic, setIsPublic] = useState(false);
   const [busy, setBusy] = useState(false);
   const [confirmPublish, setConfirmPublish] = useState(false);
+  const [fixTries, setFixTries] = useState(0);
+  useEffect(() => {
+    const onMsg = (e: MessageEvent) => {
+      if (e.data?.type !== 'daydream-error' || !current?.html || busy || fixTries >= 2) return;
+      setFixTries((n) => n + 1);
+      autoFix(String(e.data.message || 'Unknown error').slice(0, 500));
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, [current, busy, fixTries]);
 
   useEffect(() => save('dd.games', games), [games]);
   useEffect(() => save('dd.played', played), [played]);
@@ -130,7 +142,7 @@ export function App() {
     const text = prompt.trim();
     if (text.length < 4 || busy) return;
     if (credits < COST) { setTopUp(true); return; }
-    setBusy(true); setPrompt('');
+    setBusy(true); setPrompt(''); setFixTries(0);
     setMsgs((m) => [...m, { role: 'user', text }]);
     try {
       const res = await fetch('/api/games/generate', {
@@ -150,6 +162,25 @@ export function App() {
       setMsgs((m) => [...m, { role: 'ai', text: `Built “${g.title}”. ${g.howToPlay ?? ''} Ask for changes anytime.` }]);
     } catch (e: any) {
       setMsgs((m) => [...m, { role: 'ai', text: `⚠️ ${e.message}` }]);
+    } finally { setBusy(false); }
+  }
+
+  async function autoFix(error: string) {
+    if (!current) return;
+    setBusy(true);
+    setMsgs((m) => [...m, { role: 'ai', text: `Found a bug (${error.slice(0, 80)}). Fixing it for free…` }]);
+    try {
+      const res = await fetch('/api/games/generate', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: `Fix this runtime error without changing the gameplay: ${error}`, remixOf: current.title, remixHtml: current.html }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Fix failed');
+      const g = { ...current, html: data.html, controls: data.controls, howToPlay: data.howToPlay };
+      setCurrent(g); setGames((all) => all.map((x) => (x.id === g.id ? g : x)));
+      setMsgs((m) => [...m, { role: 'ai', text: 'Fixed. Give it another try.' }]);
+    } catch (e: any) {
+      setMsgs((m) => [...m, { role: 'ai', text: `⚠️ Auto-fix failed: ${e.message}` }]);
     } finally { setBusy(false); }
   }
 
@@ -293,7 +324,7 @@ export function App() {
                 {current?.isPublic && <span className="ml-auto flex items-center gap-1 text-xs text-emerald-400"><Globe className="h-3.5 w-3.5" /> Live on Discover</span>}
               </div>
               {current?.html ? (
-                <iframe title="preview" sandbox="allow-scripts" srcDoc={current.html} className="flex-1 bg-black" />
+                <iframe title="preview" sandbox="allow-scripts" srcDoc={withHook(current.html)} className="flex-1 bg-black" />
               ) : (
                 <div className="grid flex-1 place-items-center text-white/30"><div className="text-center"><Gamepad2 className="mx-auto mb-2 h-10 w-10" />Your game will appear here</div></div>
               )}
@@ -334,7 +365,7 @@ export function App() {
             <button onClick={() => remix(playing)} className="ml-auto flex items-center gap-1 rounded-full bg-white/10 px-3 py-1"><GitFork className="h-4 w-4" /> Remix</button>
             <button onClick={() => setPlaying(null)} className="grid h-8 w-8 place-items-center rounded-full bg-white/10"><X className="h-4 w-4" /></button>
           </div>
-          <iframe title={playing.title} sandbox="allow-scripts" srcDoc={playing.html} className="flex-1" />
+          <iframe title={playing.title} sandbox="allow-scripts" srcDoc={withHook(playing.html)} className="flex-1" />
         </div>
       )}
 
