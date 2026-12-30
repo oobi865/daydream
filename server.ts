@@ -336,6 +336,66 @@ Respond ONLY with valid JSON (no markdown fences, no commentary) in this exact s
     }
   });
 
+  // ---- Credits via Whop one-time payments ----
+  // Set in env: WHOP_API_KEY, and plan IDs WHOP_PLAN_STARTER / WHOP_PLAN_CREATOR / WHOP_PLAN_STUDIO (one-time plans).
+  const CREDIT_PACKS = [
+    { id: 'starter', name: 'Starter', credits: 100, price: '$5', planId: process.env.WHOP_PLAN_STARTER },
+    { id: 'creator', name: 'Creator', credits: 300, price: '$12', planId: process.env.WHOP_PLAN_CREATOR },
+    { id: 'studio', name: 'Studio', credits: 1000, price: '$35', planId: process.env.WHOP_PLAN_STUDIO },
+  ];
+  const claimedPayments = new Set<string>(); // NOTE: in-memory; use a database in production.
+
+  app.get('/api/credits/packs', (_req, res) => {
+    res.json({
+      packs: CREDIT_PACKS.filter((p) => p.planId).map((p) => ({
+        id: p.id, name: p.name, credits: p.credits, price: p.price,
+        checkoutUrl: `https://whop.com/checkout/${p.planId}`,
+      })),
+      tallyFormId: process.env.TALLY_FORM_ID || null,
+    });
+  });
+
+  app.post('/api/credits/claim', async (req, res) => {
+    try {
+      const paymentId = String(req.body?.paymentId || '').trim();
+      if (!/^pay_[A-Za-z0-9]+$/.test(paymentId)) {
+        res.status(400).json({ error: 'Enter a valid Whop payment ID (starts with pay_).' });
+        return;
+      }
+      if (!process.env.WHOP_API_KEY) {
+        res.status(503).json({ error: 'Payments are not configured yet (WHOP_API_KEY missing).' });
+        return;
+      }
+      if (claimedPayments.has(paymentId)) {
+        res.status(409).json({ error: 'This payment was already redeemed.' });
+        return;
+      }
+      const r = await fetch(`https://api.whop.com/api/v1/payments/${paymentId}`, {
+        headers: { Authorization: `Bearer ${process.env.WHOP_API_KEY}` },
+      });
+      if (!r.ok) {
+        res.status(404).json({ error: 'Payment not found.' });
+        return;
+      }
+      const pay: any = await r.json();
+      if (pay.status !== 'paid' && !pay.paid_at) {
+        res.status(402).json({ error: 'Payment has not completed yet.' });
+        return;
+      }
+      const planIds: string[] = [pay.plan_id, ...(pay.line_items ?? []).map((li: any) => li.variant_id)].filter(Boolean);
+      const pack = CREDIT_PACKS.find((p) => p.planId && planIds.includes(p.planId));
+      if (!pack) {
+        res.status(400).json({ error: 'This payment is not a Daydream credit pack.' });
+        return;
+      }
+      claimedPayments.add(paymentId);
+      res.json({ credits: pack.credits, pack: pack.name });
+    } catch (err: any) {
+      console.error('[Daydream API] Credit claim failed:', err?.message);
+      res.status(500).json({ error: 'Could not verify payment. Try again.' });
+    }
+  });
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
